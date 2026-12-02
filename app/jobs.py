@@ -39,7 +39,7 @@ from .db import (
 from .dedup import HUB_MIN_COMPS, Candidate, Matcher, canonical_url, is_generic_path, recent_comps, title_similarity, \
     title_tokens
 from .entry.forms import Ctx
-from .sources import cdb, ct, mse
+from .sources import cdb, ct, flaresolverr, mse
 from .sources.common import as_post
 
 log = logging.getLogger("compbot.jobs")
@@ -178,6 +178,7 @@ def run_in_background(name: str, note: str | None = None) -> bool:
 # --------------------------------------------------------------------------- discovery
 
 def run_discovery() -> str:
+    flaresolverr.reset_solved()  # the run summary counts only this run's FlareSolverr pages
     return _run("discover", _discover)
 
 
@@ -192,6 +193,7 @@ def _discover() -> str:
     since = mse.default_since(datetime.fromisoformat(last) if last else None, int(settings.get("backfill_days", 14)))
     _progress["discover"] = "Fetching threads from MSE"
     threads = mse.fetch_threads(known, since)
+    mse_via = sum(flaresolverr.solved_counts().values())
     counts: dict[str, int] = {}
     use_llm = llm.enabled(settings) and settings.get("llm_for_posts", True)
     eff = dict(settings, _ai_answers=bool(llm.enabled(settings) and settings.get("ai_answers", True)))
@@ -216,7 +218,7 @@ def _discover() -> str:
         outcome = _add_listing(listing, t["title"], a, matcher)
         counts[outcome] = counts.get(outcome, 0) + 1
     done = sum(counts.values())
-    summary = f"MSE: {len(threads)} new threads: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+    summary = f"MSE: {len(threads)} new threads{_via(mse_via)}: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
     if done < len(threads):
         summary += f" - stopped by you after {done} of {len(threads)}, the rest are picked up next run"
     with session_scope() as s:
@@ -235,6 +237,13 @@ def _discover() -> str:
     return summary
 
 
+def _via(pages: int) -> str:
+    """'(2 pages via FlareSolverr)' when a listing site showed a bot check and FlareSolverr got past it."""
+    if not pages:
+        return ""
+    return f" ({pages} page{'s' if pages != 1 else ''} via FlareSolverr)"
+
+
 def _unblock_check(a: Analysis, blocked: set[str]) -> None:
     if a.status == "queued" and a.method == "web_form" and a.entry_urls and all(
             registrable_domain(u) in blocked for u in a.entry_urls):
@@ -250,6 +259,7 @@ def _discover_source(name: str, fetch, settings: dict, eff: dict, known: set[str
     if name == "cdb" and not get_config().cdb_enabled:
         return ""
     _progress["discover"] = f"Fetching competitions from {label}"
+    before = flaresolverr.solved_counts()
     try:
         listings = fetch(known, lambda: _should_stop("discover"))
     except Exception as exc:  # noqa: BLE001 - one site failing mustn't stop the others
@@ -291,7 +301,10 @@ def _discover_source(name: str, fetch, settings: dict, eff: dict, known: set[str
         known.add(listing["source_id"])
     if not listings:
         return f"{label}: nothing new"
-    return f"{label}: {len(listings)} new listings: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+    after = flaresolverr.solved_counts()
+    pages = sum(n - before.get(h, 0) for h, n in after.items())
+    return (f"{label}: {len(listings)} new listings{_via(pages)}: "
+            + ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))
 
 
 def _candidate(listing: dict, a: Analysis) -> Candidate:

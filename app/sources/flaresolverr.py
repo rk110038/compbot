@@ -25,6 +25,7 @@ import contextlib
 import html
 import logging
 import re
+import threading
 from contextvars import ContextVar
 from urllib.parse import parse_qs, urlsplit
 
@@ -45,6 +46,24 @@ CHALLENGE_MARKERS = ("just a moment", "_cf_chl_opt", "cf-chl-", "checking your b
 DROP_HEADERS = {"content-encoding", "content-length", "transfer-encoding"}
 
 _paused: ContextVar[bool] = ContextVar("flaresolverr_paused", default=False)
+_solved_hosts: dict[str, int] = {}
+_solved_lock = threading.Lock()
+
+
+def solved_counts() -> dict[str, int]:
+    """How many pages FlareSolverr has got past a bot check, per host, since the last reset."""
+    with _solved_lock:
+        return dict(_solved_hosts)
+
+
+def reset_solved() -> None:
+    with _solved_lock:
+        _solved_hosts.clear()
+
+
+def _count_solved(host: str) -> None:
+    with _solved_lock:
+        _solved_hosts[host] = _solved_hosts.get(host, 0) + 1
 
 
 class FlareSolverrError(httpx.TransportError):
@@ -205,6 +224,7 @@ class FallbackTransport(httpx.BaseTransport):
                                     "through FlareSolverr", request=request)
         log.info("%s showed a bot check on %s: asking FlareSolverr", host, request.url.path)
         solution = _solve(request)
+        _count_solved(host)
         if solution.get("userAgent"):
             for h in {host, urlsplit(solution.get("url") or "").hostname or host}:
                 self._agents[h] = solution["userAgent"]

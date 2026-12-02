@@ -443,6 +443,26 @@ def test_discovery_keeps_one_competition_per_comp_across_sites(monkeypatch):
     assert "Competitions-Time: nothing new" in _discover_with(monkeypatch, threads, listings)
 
 
+def test_discovery_summary_says_when_flaresolverr_got_past_a_bot_check(monkeypatch):
+    from app.sources import flaresolverr
+
+    init_db()
+    monkeypatch.setattr(jobs, "get_settings", lambda *_: dict(DEFAULT_SETTINGS, source_ct=False, source_cdb=False))
+    monkeypatch.setattr(jobs.mse, "fetch_threads", lambda *_: [])
+    monkeypatch.setattr(flaresolverr, "solved_counts", lambda: {"forums.moneysavingexpert.com": 2})
+    summary = jobs._discover()
+    assert "MSE: 0 new threads (2 pages via FlareSolverr)" in summary
+    assert "Competitions-Time" not in summary  # source switched off
+
+    monkeypatch.setattr(jobs, "get_settings", lambda *_: dict(DEFAULT_SETTINGS, source_ct=True, source_cdb=False))
+    monkeypatch.setattr(flaresolverr, "solved_counts", lambda: {})
+    monkeypatch.setattr(jobs.ct, "fetch_listings", lambda *_: [_ct("v1", "A Voucher", None)])
+    monkeypatch.setattr(jobs, "_via", lambda pages: " (1 page via FlareSolverr)")
+    summary = jobs._discover()
+    assert "pages via FlareSolverr" not in summary.split(";")[0]  # MSE's part: none this run
+    assert "Competitions-Time: 1 new listings (1 page via FlareSolverr)" in summary
+
+
 def test_discovery_looks_up_entry_pages_competitions_time_hides(monkeypatch):
     from datetime import timedelta
 
