@@ -3,10 +3,11 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import pytest
 
 from app.analyse import analyse
 from app.config import DEFAULT_SETTINGS, get_config
-from app.sources import cdb, ct
+from app.sources import cdb, ct, flaresolverr
 from app.sources.common import as_post, relative_close
 
 CT_PAGE = """
@@ -180,8 +181,108 @@ def test_competitions_time_reads_every_page(monkeypatch):
     def handler(req):
         return httpx.Response(200, text={"/": page1, "/page/2": page2}.get(req.url.path, ""))
 
-    real = httpx.Client
-    monkeypatch.setattr(ct.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(ct, "listing_client",
+                        lambda **kw: flaresolverr.listing_client(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setattr(ct.time, "sleep", lambda *_: None)
     out = ct.fetch_listings({"ct:90386"})
     assert sorted(x["source_id"] for x in out) == ["ct:89161", "ct:89999", "ct:90999"]
+
+
+CHECK_PAGE = "<html><title>Just a moment...</title><script>window._cf_chl_opt={}</script></html>"
+
+
+def _bot_check(req=None):
+    return httpx.Response(403, headers={"server": "cloudflare", "cf-mitigated": "challenge"}, text=CHECK_PAGE)
+
+
+def _fake_flaresolverr(monkeypatch, asked, page="", landed=None, url="http://flaresolverr:8191"):
+    """Stands in for FlareSolverr's /v1 API: records each command and answers with `page` and a clearance cookie."""
+    def ask(payload):
+        asked.append(payload)
+        return {"status": "ok", "solution": {
+            "url": landed or payload["url"], "status": 200, "response": page, "userAgent": "FS-Chrome",
+            "cookies": [{"name": "cf_clearance", "value": "ok", "domain": ".competitions-time.co.uk", "path": "/",
+                         "secure": True}]}}
+    monkeypatch.setattr(flaresolverr, "_ask", ask)
+    monkeypatch.setattr(flaresolverr, "get_config", lambda: dataclasses.replace(get_config(), flaresolverr_url=url))
+
+
+def test_a_listing_site_behind_a_bot_check_is_read_through_flaresolverr(monkeypatch):
+    page1 = CT_PAGE + '<a href="/page/2">2</a>'
+    page2 = CT_PAGE.replace("89161", "89999").replace("90386", "90999")
+    direct = []
+
+    def handler(req):
+        if "cf_clearance=ok" not in req.headers.get("cookie", "") or req.headers["user-agent"] != "FS-Chrome":
+            return _bot_check()
+        direct.append(req.url.path)
+        return httpx.Response(200, text={"/": page1, "/page/2": page2}.get(req.url.path, ""))
+
+    asked = []
+    _fake_flaresolverr(monkeypatch, asked, page=page1)
+    monkeypatch.setattr(ct, "listing_client",
+                        lambda **kw: flaresolverr.listing_client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(ct.time, "sleep", lambda *_: None)
+    out = ct.fetch_listings(set())
+    assert sorted(x["source_id"] for x in out) == ["ct:89161", "ct:89999", "ct:90386", "ct:90999"]
+    # only the checked page went to FlareSolverr; with its cookie and browser name the next page was read directly
+    assert [(a["cmd"], a["url"]) for a in asked] == [("request.get", "https://www.competitions-time.co.uk/")]
+    assert direct == ["/page/2"]
+
+
+def test_flaresolverr_sends_the_form_and_cookies_unwraps_json_and_stays_on_listing_sites(monkeypatch):
+    asked = []
+    _fake_flaresolverr(monkeypatch, asked, page='<html><head></head><body><pre>[{"discussionID": 7}]</pre></body></html>')
+    with flaresolverr.listing_client(transport=httpx.MockTransport(_bot_check)) as client:
+        client.cookies.set("PHPSESSID", "abc", domain="www.competitiondatabase.co.uk")
+        client.post("https://www.competitiondatabase.co.uk/list/", data={"filter_sort": "4", "q": "a b+c"})
+        # FlareSolverr decodes with unquote, so a space must go as %20; cookies are pinned to the listing site
+        assert asked[-1]["cmd"] == "request.post" and asked[-1]["postData"] == "filter_sort=4&q=a%20b%2Bc"
+        assert asked[-1]["cookies"] == [{"name": "PHPSESSID", "value": "abc",
+                                         "domain": "www.competitiondatabase.co.uk", "path": "/"}]
+        with pytest.raises(flaresolverr.FlareSolverrError, match="won't send your password"):
+            client.post("https://www.competitiondatabase.co.uk/login/", data={"user_username": "me", "user_password": ""})
+        assert len(asked) == 1  # FlareSolverr logs what it's sent: a sign-in never goes to it
+        r = client.get("https://forums.moneysavingexpert.com/api/v2/discussions", headers={"Accept": "application/json"})
+        assert r.json() == [{"discussionID": 7}]
+    _fake_flaresolverr(monkeypatch, asked, landed="https://promoter.example/win")
+    with flaresolverr.listing_client(transport=httpx.MockTransport(_bot_check)) as client:
+        with pytest.raises(flaresolverr.FlareSolverrError, match="promoter.example"):
+            client.get("https://www.competitions-time.co.uk/")
+
+
+def test_bot_checks_elsewhere_never_go_to_flaresolverr(monkeypatch):
+    asked = []
+    _fake_flaresolverr(monkeypatch, asked)
+    monkeypatch.setattr(cdb.time, "sleep", lambda *_: None)
+    blocked = httpx.Response(403, headers={"server": "cloudflare"},
+                             text="<title>Attention Required! | Cloudflare</title>Sorry, you have been blocked")
+    with flaresolverr.listing_client(transport=httpx.MockTransport(
+            lambda req: blocked if req.url.path == "/blocked" else _bot_check()), follow_redirects=True) as client:
+        assert client.get("https://promoter.example/win").status_code == 403  # a promoter's page: returned as it is
+        assert client.get("https://www.competitions-time.co.uk/blocked").status_code == 403  # a block, not a check
+        # Competition Database's Enter Here redirects lead to promoters' pages: never through FlareSolverr
+        assert cdb.resolve_entry(client, "/go/abc/") is None
+    assert asked == []
+
+    agents = []
+
+    def site(req):
+        agents.append((req.url.host, req.headers["user-agent"]))
+        if req.url.host == "promoter.example":
+            return httpx.Response(200, text="the promoter's page")
+        if "cf_clearance=ok" in req.headers.get("cookie", ""):
+            return httpx.Response(302, headers={"location": "https://promoter.example/win"})
+        return _bot_check()
+
+    with flaresolverr.listing_client(transport=httpx.MockTransport(site), headers={"User-Agent": "compbot/1.0"},
+                                     follow_redirects=True) as client:
+        client.get("https://www.competitions-time.co.uk/")  # cleared by FlareSolverr
+        client.get("https://www.competitions-time.co.uk/out")  # read directly, then redirected to a promoter
+    # FlareSolverr's browser name is only used on the listing site, never carried to the promoter
+    assert agents[1:] == [("www.competitions-time.co.uk", "FS-Chrome"), ("promoter.example", "compbot/1.0")]
+
+    _fake_flaresolverr(monkeypatch, asked, url=None)
+    with flaresolverr.listing_client(transport=httpx.MockTransport(_bot_check)) as client:
+        with pytest.raises(flaresolverr.FlareSolverrError, match="Set up FlareSolverr"):
+            client.get("https://www.competitions-time.co.uk/")

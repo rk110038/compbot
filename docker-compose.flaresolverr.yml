@@ -1,0 +1,33 @@
+# Optional: FlareSolverr, for competition *listing* sites (MSE, Competitions-Time, Competition Database) that put a
+# Cloudflare "Just a moment..." check in front of their lists. When one does, compbot asks FlareSolverr (a headless
+# Chrome that waits for the check to pass) for that page and carries on with the cookies it gets back.
+# compbot only ever sends it those three sites' own pages, never a promoter's entry page and never a form with your
+# password in it. Entry forms behind a CAPTCHA or bot check still go to your manual queue.
+#
+# Enable: add this file to COMPOSE_FILE in .env (after your GPU file, if any), e.g.
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu-nvidia.yml:docker-compose.searxng.yml:docker-compose.flaresolverr.yml
+# then: sudo docker compose up -d   and use Settings -> Where compbot finds competitions -> Test FlareSolverr.
+services:
+  compbot:
+    environment:
+      FLARESOLVERR_URL: http://flaresolverr:8191
+    depends_on:
+      - flaresolverr
+
+  flaresolverr:
+    # Pinned: FlareSolverr's releases follow Cloudflare's changes, so bump FLARESOLVERR_TAG in .env when reads start
+    # failing again (releases: https://github.com/FlareSolverr/FlareSolverr/releases).
+    image: ghcr.io/flaresolverr/flaresolverr:${FLARESOLVERR_TAG:-v3.5.2}
+    container_name: compbot-flaresolverr
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: warning            # at info it logs every request it gets, cookies included
+      TZ: ${TZ:-Europe/London}
+      LANG: en_GB
+    tmpfs:
+      - /tmp:size=256M,mode=1777   # its browser's throwaway profiles live in RAM, not on your pool (FlareSolverr's tip)
+    deploy:
+      resources:
+        limits:
+          memory: 1536m             # one Chrome at a time: compbot reads the sites one page at a time
+    # Not published: only compbot uses it. FlareSolverr's own README: "DO NOT expose FlareSolverr to the internet".

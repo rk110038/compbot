@@ -13,11 +13,10 @@ import re
 import time
 from datetime import datetime
 
-import httpx
-
 from ..analyse import registrable_domain
 from ..config import get_config
 from .common import ordinal_date
+from .flaresolverr import listing_client
 
 log = logging.getLogger("compbot.ct")
 
@@ -100,7 +99,7 @@ def fetch_listings(known: set[str], should_stop=lambda: False) -> list[dict]:
     cfg = get_config()
     found: dict[str, dict] = {}
     headers = {"User-Agent": cfg.user_agent, "Accept": "text/html"}
-    with httpx.Client(headers=headers, timeout=30, follow_redirects=True) as client:
+    with listing_client(headers=headers, timeout=30, follow_redirects=True) as client:
         for page in range(1, MAX_PAGES + 1):
             if should_stop():
                 break

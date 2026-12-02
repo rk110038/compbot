@@ -819,6 +819,14 @@ def test_cdb(request: Request):
     return back(request, "/settings", msg, warn=not ok)
 
 
+@app.post("/sources/test-flaresolverr")
+def test_flaresolverr(request: Request):
+    from .sources import flaresolverr
+
+    ok, msg = flaresolverr.self_test()
+    return back(request, "/settings", msg, warn=not ok)
+
+
 @app.post("/settings/clear-dry-runs")
 def clear_dry_runs(request: Request, requeue_manual: str = Form("")):
     if jobs.is_running("enter"):

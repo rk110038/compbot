@@ -5,9 +5,8 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-import httpx
-
 from ..config import get_config
+from .flaresolverr import listing_client
 
 log = logging.getLogger("compbot.mse")
 
@@ -28,7 +27,7 @@ def fetch_threads(known_ids: set[str], since: datetime, max_pages: int = 15, pag
     cfg = get_config()
     out: list[dict] = []
     headers = {"User-Agent": cfg.user_agent, "Accept": "application/json"}
-    with httpx.Client(headers=headers, timeout=30, follow_redirects=True) as client:
+    with listing_client(headers=headers, timeout=30, follow_redirects=True) as client:
         for page in range(1, max_pages + 1):
             params = {
                 "categoryID": cfg.mse_category_id,

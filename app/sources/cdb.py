@@ -19,6 +19,7 @@ import httpx
 from ..analyse import registrable_domain
 from ..config import get_config
 from .common import relative_close
+from .flaresolverr import listing_client, paused
 
 log = logging.getLogger("compbot.cdb")
 
@@ -36,8 +37,8 @@ class CdbError(Exception):
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(headers={"User-Agent": get_config().user_agent, "Accept": "text/html"}, timeout=30,
-                        follow_redirects=True)
+    return listing_client(headers={"User-Agent": get_config().user_agent, "Accept": "text/html"}, timeout=30,
+                          follow_redirects=True)
 
 
 def _text(fragment: str) -> str:
@@ -98,7 +99,8 @@ def resolve_entry(client: httpx.Client, href: str) -> str | None:
         if "/register/" in url or "/login" in url:
             return None
         time.sleep(1.0)
-        r = client.get(url, follow_redirects=False)
+        with paused():  # these lead to promoters' pages, which never go through FlareSolverr
+            r = client.get(url, follow_redirects=False)
         loc = r.headers.get("location")
         if loc:
             url = urljoin(url, loc)

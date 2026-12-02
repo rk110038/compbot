@@ -12,7 +12,7 @@ A self-hosted competition assistant for TrueNAS SCALE (or any Docker host). Ever
 
 ## What it deliberately won't do
 
-* **Solve CAPTCHAs or dodge bot detection.** If a form has reCAPTCHA, hCaptcha or Turnstile, or the site blocks automation, the comp goes to your **manual queue** with a screenshot. That includes the checks that only speak up after you press submit: a hidden reCAPTCHA saying "Unable to verify" or "The security code does not match", a button stuck on "Solving captcha…", Klaviyo sign-up forms answering "An error occurred when submitting", and simple sums such as "9 + 3 equals" or "9 – 5 =" (a CAPTCHA by another name, never answered by compbot or its AI). These go to you on the first try instead of being retried.
+* **Solve CAPTCHAs or dodge bot detection.** If a form has reCAPTCHA, hCaptcha or Turnstile, or the site blocks automation, the comp goes to your **manual queue** with a screenshot. That includes the checks that only speak up after you press submit: a hidden reCAPTCHA saying "Unable to verify" or "The security code does not match", a button stuck on "Solving captcha…", Klaviyo sign-up forms answering "An error occurred when submitting", and simple sums such as "9 + 3 equals" or "9 – 5 =" (a CAPTCHA by another name, never answered by compbot or its AI). These go to you on the first try instead of being retried. The optional FlareSolverr helper (see [Bot checks on the listing sites](#bot-checks-on-the-listing-sites-optional-flaresolverr)) only reads the three listing sites. Entry pages never go through it.
 * **Ignore the rules.** Many UK T&Cs say *"entries made using a script, macro or automated means will be void"*. compbot reads the page and its T&Cs and, by default, sends those comps to the manual queue with the exact clause quoted. An automated entry there could cost you the prize.
 * **Use your social media accounts.** Instagram/Facebook/X comps are skipped, or queued for you if you prefer.
 * **Spend money.** Purchase-required comps are skipped.
@@ -53,7 +53,7 @@ Instead of Install-via-YAML you can run the stack with Compose from **System →
 
 ```bash
 mkdir -p /mnt/appspool/compbot && cd /mnt/appspool/compbot
-for f in docker-compose.yml docker-compose.gpu-nvidia.yml docker-compose.gpu-amd.yml docker-compose.gpu-vulkan.yml docker-compose.searxng.yml; do
+for f in docker-compose.yml docker-compose.gpu-nvidia.yml docker-compose.gpu-amd.yml docker-compose.gpu-vulkan.yml docker-compose.searxng.yml docker-compose.flaresolverr.yml; do
   sudo curl -fsSLO https://raw.githubusercontent.com/rk110038/compbot/main/$f; done
 [ -f .env ] || sudo curl -fsSLo .env https://raw.githubusercontent.com/rk110038/compbot/main/.env.example
 sudo nano .env        # passwords, Gmail, COMPBOT_UID/GID, and COMPOSE_FILE for your GPU (see below)
@@ -132,6 +132,17 @@ Statuses: `queued` (will be auto-entered) → `entered` (or `manual`, `skipped`,
 
 Two different specific entry pages are never merged: an (MD) comp on two magazine sites can be entered on each. In testing on 60 days of MSE posts, looser title matching merged dozens of different comps (Liverpool shirts signed by different players, different panto tickets), so compbot errs towards keeping comps separate. As a safety net, an entry run never enters a page already entered for another competition in the last 120 days. It marks the second one *Already entered as #123* instead (hub pages excepted).
 
+### Bot checks on the listing sites (optional FlareSolverr)
+
+If MSE, Competitions-Time or Competition Database shows compbot a Cloudflare (or DDoS-Guard) "Just a moment…" check instead of its list, that site's part of the discovery run fails with a note saying so (*… is showing compbot a bot check*). To read it anyway, run [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) next to compbot. FlareSolverr is a headless Chrome that waits for the check to pass, then hands back the page and the site's cookies. compbot then reads the next pages directly with those cookies and FlareSolverr's browser name (the cookies only work with it), and sends any page that still gets the check through FlareSolverr too.
+
+* **Set up.** With Compose, add `:docker-compose.flaresolverr.yml` to the end of `COMPOSE_FILE` in `.env`, then run `sudo docker compose up -d`. `truenas-app.yaml` includes it already. Then use **Settings → Where compbot finds competitions → Test FlareSolverr**.
+* **Only the listing sites.** compbot sends FlareSolverr only those three sites' own pages, recognised by their addresses. It never sends a promoter's entry page, a link from a post or an email, or Competition Database's *Enter Here* redirects (they lead to promoters' pages), and if FlareSolverr's browser ends up on another site, compbot doesn't use the page. Getting past a listing site's check can include FlareSolverr ticking Cloudflare's "Verify you are human" box on that check page; its separate Turnstile-token option is never used. Entry forms behind a CAPTCHA or bot check still go to your manual queue.
+* **Your sign-in stays out of it.** A form with a password in it (Competition Database's sign-in) is never sent to FlareSolverr, which logs the requests it gets. If that form itself shows a check, the Competition Database part of the run fails with a note saying so. The cookies compbot passes it are pinned to the listing site, and its log level is set to `warning` so they aren't written to its log.
+* **Pinned version.** The image is pinned (`v3.5.2`, `FLARESOLVERR_TAG` in `.env`). Cloudflare changes its checks and FlareSolverr's releases follow, so when reads start failing again, bump the version from its [releases](https://github.com/FlareSolverr/FlareSolverr/releases).
+* **Resources.** It starts a Chrome for each page it fetches (one at a time; capped at 1.5 GB), keeps the browser's throwaway files in RAM, and has no published port: only compbot can reach it. FlareSolverr's own README says never to expose it to the internet.
+* A Cloudflare *block* ("Sorry, you have been blocked") isn't a check, and no browser gets past it, so it isn't sent to FlareSolverr.
+
 ## Configuration
 
 Secrets and infrastructure go in environment variables (in the YAML). Everything else is under **Settings** in the GUI.
@@ -149,9 +160,11 @@ Secrets and infrastructure go in environment variables (in the YAML). Everything
 | `SEARXNG_URL` | set by `docker-compose.searxng.yml` | Your SearXNG, for the AI's web look-ups (`http://searxng:8080`) |
 | `OLLAMA_API_KEY` | — | Optional: use Ollama's hosted web search for look-ups (instead of, or as a fallback to, SearXNG) |
 | `CDB_USERNAME` / `CDB_PASSWORD` | — | Optional: your Competition Database login, to also find comps there (see *Where competitions come from*) |
+| `FLARESOLVERR_URL` | set by `docker-compose.flaresolverr.yml` | Optional: your FlareSolverr (`http://flaresolverr:8191`), used only when a listing site shows a bot check (see *Bot checks on the listing sites*) |
 | `OLLAMA_TAG` | `latest` | (Compose) pin the bundled Ollama to a published version, e.g. `0.40.13` |
+| `FLARESOLVERR_TAG` | `v3.5.2` | (Compose) the FlareSolverr version; bump it when listing reads start failing again |
 | `COMPBOT_UID` / `COMPBOT_GID` | `568` | (Compose) user compbot runs as; must own `./data` |
-| `COMPOSE_FILE` | `docker-compose.yml` | (Compose) add your GPU file and the web search file, see the AI section |
+| `COMPOSE_FILE` | `docker-compose.yml` | (Compose) add your GPU file, the web search file and the FlareSolverr file, see the AI section and *Bot checks on the listing sites* |
 | `TZ` | `Europe/London` | |
 | `DATA_DIR` | `/data` | |
 
@@ -209,6 +222,7 @@ Then use **Settings → AI helper → Test web search**. Only the search words l
 * compbot polls the MSE API once a day with a 1.5 s pause between pages, reads Competitions-Time and Competition Database (if switched on) a page every 2–2.5 s, never follows links a site's robots.txt asks bots to avoid, and spaces out entries: 20–60 s by default between entries on the same site, and 3–8 s between entries on different sites (or 20–60 s after every competition, if you untick **Only wait between entries on the same site**).
 * Links from forum posts and emails are untrusted. The browser, T&C fetches and confirmation clicks refuse private/LAN/loopback addresses, so a malicious link can't reach your NAS or home network.
 * With web look-ups on, the only thing sent out is the search words the AI writes for a competition question. The AI never sees your details, and search result pages aren't opened.
+* With FlareSolverr set up, it only ever gets the listing sites' own pages (and your Competition Database session cookie, when that site's page is the one being checked), never your password. It runs on your NAS with no published port. After it has cleared a check, compbot reads that site with FlareSolverr's browser name instead of its own `USER_AGENT` for the rest of that read.
 * Entries that were submitted but showed no confirmation message are flagged **check entry**, with before/after screenshots, rather than silently counted.
 
 ## Local development
@@ -230,6 +244,7 @@ app/
   sources/ct.py      Competitions-Time.co.uk listing pages
   sources/cdb.py     Competition Database (signed in): simple-form comps, newest first
   sources/common.py  turns any site's listing into an MSE-style post for analyse.py
+  sources/flaresolverr.py  optional FlareSolverr fallback when a listing site shows a bot check (listing sites only)
   dedup.py           one competition, many listings: same entry page / same site + title + date matching
   analyse.py         title/post parsing and triage rules
   entry/forms.py     form-field → profile/answer heuristics, T&C clause detector (pure, unit-tested)

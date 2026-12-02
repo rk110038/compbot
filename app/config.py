@@ -48,6 +48,7 @@ class Config:
     scheduler_enabled: bool
     cdb_username: str | None = None
     cdb_password: str | None = None
+    flaresolverr_url: str | None = None
 
     @property
     def cdb_enabled(self) -> bool:
@@ -115,6 +116,7 @@ def get_config() -> Config:
         scheduler_enabled=_bool(_env("SCHEDULER_ENABLED"), True),
         cdb_username=_secret("CDB_USERNAME"),
         cdb_password=_secret("CDB_PASSWORD"),
+        flaresolverr_url=(_env("FLARESOLVERR_URL") or "").rstrip("/") or None,
     )
 
 

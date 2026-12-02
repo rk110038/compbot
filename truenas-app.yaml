@@ -50,9 +50,15 @@ services:
       # Check it with Settings -> "Test Competition Database sign-in".
       CDB_USERNAME: ""
       CDB_PASSWORD: ""
+      # --- Bot checks on the listing sites: the flaresolverr service below. When MSE, Competitions-Time or ---
+      # Competition Database shows compbot a Cloudflare "Just a moment..." page instead of its list, compbot asks
+      # FlareSolverr for that page. Never used for entry pages. Check it with Settings -> "Test FlareSolverr".
+      # To go without, delete this line, the flaresolverr service and its depends_on entry.
+      FLARESOLVERR_URL: http://flaresolverr:8191
     depends_on:
       - ollama
       - searxng
+      - flaresolverr
     deploy:
       resources:
         limits:
@@ -103,6 +109,24 @@ services:
     configs:
       - source: searxng_settings
         target: /etc/searxng/settings.yml
+
+  flaresolverr:
+    # Headless Chrome that waits for a Cloudflare check to pass, for the listing sites only (see FLARESOLVERR_URL).
+    # Pinned: bump the version when listing reads start failing again (https://github.com/FlareSolverr/FlareSolverr/releases).
+    # Not published: only compbot uses it ("DO NOT expose FlareSolverr to the internet" - its own README).
+    image: ghcr.io/flaresolverr/flaresolverr:v3.5.2
+    container_name: compbot-flaresolverr
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: warning           # at info it logs every request it gets, cookies included
+      TZ: Europe/London
+      LANG: en_GB
+    tmpfs:
+      - /tmp:size=256M,mode=1777   # its browser's throwaway profiles live in RAM, not on your pool
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
 
 configs:
   searxng_settings:
