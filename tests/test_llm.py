@@ -3,6 +3,7 @@ import base64
 import http.server
 import json
 import threading
+from datetime import date
 
 import pytest
 
@@ -253,9 +254,10 @@ def test_ai_off_leaves_question_for_you(fake_ollama, fixture_server, profile):
 
 def test_discovery_queues_unanswered_question_when_ai_on():
     body = "<p>https://www.example-mag.co.uk/win-a-watch</p><p>Q: What colour is the watch case?</p>"
-    a = analyse("E: 30/11 Win a watch", body, dict(DEFAULT_SETTINGS, _ai_answers=True))
+    today = date(2026, 11, 1)  # before the comp's 30/11 closing date, whenever the tests run
+    a = analyse("E: 30/11 Win a watch", body, dict(DEFAULT_SETTINGS, _ai_answers=True), today)
     assert a.status == "queued" and "AI" in a.reason
-    a = analyse("E: 30/11 Win a watch", body, DEFAULT_SETTINGS)
+    a = analyse("E: 30/11 Win a watch", body, DEFAULT_SETTINGS, today)
     assert a.status == "manual"
 
 
