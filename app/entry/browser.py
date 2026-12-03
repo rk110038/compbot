@@ -2391,6 +2391,7 @@ GENERIC_SUBMIT_ERROR_RE = re.compile(r"an error occurred (?:when|while) submitti
                                      r"to send your message|something went wrong", re.I)
 BOT_SERVER_RE = re.compile(r"access denied|attention required|just a moment|captcha|challenge|cloudflare|incapsula|"
                            r"perimeterx|datadome|\bbots?\b", re.I)
+CF7_FEEDBACK_RE = re.compile(r"/wp-json/contact-form-7/v1/contact-forms/\d+/feedback(?:[/?]|$)", re.I)
 JS_BOT_SHIELD = (r"""() => !!document.querySelector('script[src*="_Incapsula_Resource"], script[src*="perimeterx" i], """
                  r"""script[src*="datadome" i], script[src*="px-cdn" i]')""")
 
@@ -2472,6 +2473,38 @@ def _server_errors(responses: list) -> str:
     return "; ".join(out)
 
 
+def _cf7_outcome(responses: list) -> tuple[str, str] | None:
+    """Result from Contact Form 7 JSON replies after submit, when one is explicit."""
+    for r in reversed(responses[-6:]):
+        try:
+            data = json.loads(r.text())
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(data, dict):
+            continue
+        status = str(data.get("status") or "").strip().lower()
+        msg = re.sub(r"\s+", " ", html.unescape(str(data.get("message") or "")).strip())[:220]
+        if not status and not msg:
+            continue
+        if status in ("mail_sent", "mail_sent_ok"):
+            if ALREADY_RE.search(msg):
+                return "entered", "Site says you've already entered"
+            if SUCCESS_RE.search(msg):
+                m = SUCCESS_RE.search(msg)
+                return "entered", f"Confirmation seen: “{m.group(0)[:120]}”"
+            shown = msg or "entry submitted"
+            return "entered", f"Confirmation seen: “{shown[:120]}”"
+        if status == "spam":
+            if CAPTCHA_REFUSAL_RE.search(msg):
+                return "captcha", f"The site's hidden CAPTCHA turned the entry down (“{msg[:160]}”) - enter it yourself"
+            shown = msg or "submission flagged as spam"
+            return "blocked", f"The site's spam filter turned the entry down (“{shown[:160]}”) - enter it yourself"
+        if status in ("validation_failed", "acceptance_missing", "mail_failed", "aborted"):
+            shown = msg or status.replace("_", " ")
+            return "failed", f"Form reported a problem: “{shown[:180]}”"
+    return None
+
+
 # --------------------------------------------------------------------------- main entry routine
 
 class Browser:
@@ -2520,12 +2553,16 @@ class Browser:
         # Server errors after we press submit (e.g. a sign-up API refusing the entry): the page itself often only says
         # "An error occurred", so keep the real reply to show with the result.
         sent_errors: list = []
+        sent_cf7: list = []
         watching = [False]
 
         def _on_response(r) -> None:
             try:
-                if watching[0] and r.status >= 400 and r.request.resource_type in ("xhr", "fetch", "document"):
-                    sent_errors.append(r)
+                if watching[0] and r.request.resource_type in ("xhr", "fetch", "document"):
+                    if r.status >= 400:
+                        sent_errors.append(r)
+                    if CF7_FEEDBACK_RE.search(r.url or ""):
+                        sent_cf7.append(r)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -3013,6 +3050,7 @@ class Browser:
                 details["steps"].append(f"step {step}: clicked '{submit_label}'")
                 n_pages = len(context.pages)
                 sent_errors.clear()
+                sent_cf7.clear()
                 watching[0] = True
                 def refill() -> list[str]:
                     again = []
@@ -3079,6 +3117,10 @@ class Browser:
                 server = _server_errors(sent_errors)
                 if server:
                     details["server_errors"] = server
+                cf7 = _cf7_outcome(sent_cf7)
+                if cf7:
+                    res.result, res.message = cf7
+                    return res
                 if server and ALREADY_RE.search(server):
                     # Fife: the page shows nothing, but the server says "this email has already been used to enter".
                     m = ALREADY_RE.search(server)

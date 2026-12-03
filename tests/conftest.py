@@ -39,6 +39,18 @@ def fixture_server():
             # anything else gets 501, as before.
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             u = urlparse(self.path)
+            if u.path.startswith("/wp-json/contact-form-7/v1/contact-forms/") and u.path.endswith("/feedback"):
+                q = parse_qs(u.query)
+                body = json.dumps({
+                    "status": q.get("status", ["mail_sent"])[0],
+                    "message": q.get("msg", ["Thank you for your message. It has been sent."])[0],
+                }).encode()
+                self.send_response(int(q.get("code", ["200"])[0]))
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if u.path != "/api/reply":
                 self.send_error(501, "Unsupported method ('POST')")
                 return

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>CF7 hidden success</title></head>
+<body>
+<h1>Win a festive hamper</h1>
+<h2>Enter the competition</h2>
+<form id="f" action="/wp-json/contact-form-7/v1/contact-forms/123/feedback" method="post">
+  <label>Email <input type="email" name="your-email" required></label>
+  <input type="submit" value="Enter now">
+</form>
+<!-- Contact Form 7 keeps these in the DOM before submit and only toggles visibility. -->
+<p id="ok" style="display:none">Thank you for your message. It has been sent.</p>
+<script>
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault();
+  await fetch('/wp-json/contact-form-7/v1/contact-forms/123/feedback?status=mail_sent&msg=Thank%20you%20for%20your%20message.%20It%20has%20been%20sent.', {
+    method: 'POST'
+  });
+  history.replaceState(null, '', location.pathname + '#sent');
+});
+</script>
+</body></html>

@@ -169,6 +169,13 @@ def test_delayed_error_is_reported_not_unverified(browser, fixture_server, profi
     assert res.result == "failed" and "error occurred" in res.message, res.message
 
 
+def test_contact_form7_json_success_without_new_visible_text_counts_as_entered(browser, fixture_server, profile):
+    res = browser.enter(f"{fixture_server}/cf7_hidden_success.html", Ctx(profile=profile),
+                        _settings(entry_mode="auto"), "r5b", {})
+    assert res.result == "entered", (res.message, res.details)
+    assert "Confirmation seen" in res.message
+
+
 def test_cookie_handler_never_presses_entry_form_buttons(browser, fixture_server, profile):
     # A page whose URL contains "consent"/"cookie" must not make the cookie step click the form's "OK" submit.
     res = browser.enter(f"{fixture_server}/cookie-consent-win.html", Ctx(profile=profile), _settings(entry_mode="dry_run"), "r6", {})
