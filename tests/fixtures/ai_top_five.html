@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Festive giveaway</title></head>
+<body>
+<!-- Falcon Enamelware: "Check your top five prizes" has no right answer, so the AI's second check (which looks for
+     one) mustn't turn its pick down. -->
+<main>
+<h1>Festive giveaway</h1>
+<p>To participate select your top five prizes for a chance to win one item on your list.</p>
+<form id="f">
+  <fieldset>
+    <legend>Check your top five prizes for a chance to win one item on your list. *</legend>
+    <label><input type="radio" name="prize" value="hamper" required> Cheeseboard hamper</label>
+    <label><input type="radio" name="prize" value="scarf"> Large striped scarf</label>
+    <label><input type="radio" name="prize" value="carafe"> Enamel carafe</label>
+  </fieldset>
+  <label>First name <input name="fn" required></label>
+  <label>Email <input type="email" name="em" required></label>
+  <button type="submit">Submit</button>
+</form>
+</main>
+<script>
+document.getElementById('f').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!e.target.querySelector('input[name=prize]:checked')) { e.target.insertAdjacentHTML('beforeend', '<p>This field is required</p>'); return; }
+  document.body.innerHTML = '<p>Thank you for entering!</p>';
+});
+</script>
+</body></html>

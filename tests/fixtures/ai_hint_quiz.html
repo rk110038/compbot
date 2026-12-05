@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Win a stay at the Testville Hotel</title></head>
+<body>
+<!-- Johansens: each question names itself only by number in its answer box ("Please enter your answer to QUESTION 1"),
+     and links to where its answer is: the hotel's own page (the number of bedrooms is in its facts panel, outside
+     <main>) and an Instagram account (its address is the answer). -->
+<main>
+<h1>Win a two-night stay at the Testville Hotel</h1>
+<p>Behind the Victorian facade, the Testville Hotel's suites range from Junior Suites to the six-bedroom Presidential
+Residence.</p>
+<p>To enter the competition, simply fill in the short form below and include your answers to the two questions:</p>
+<p>QUESTION 1: How many bedrooms are there at the Testville Hotel? <a href="hint_hotel.html">Click here for a hint &gt;&gt;&gt;</a></p>
+<p>QUESTION 2: What is our Instagram (@) account name? <a href="https://www.instagram.com/testvillehotel">Click here for a hint &gt;&gt;&gt;</a></p>
+<form id="f">
+  <div class="form-group"><input type="text" name="firstName" id="firstName" placeholder="First Name *" required></div>
+  <div class="form-group"><input type="email" name="email" id="email" placeholder="Email *" required></div>
+  <div class="form-group"><textarea required name="answer" id="answer" placeholder="Please enter your answer to QUESTION 1 *"></textarea></div>
+  <div class="form-group"><textarea required name="answer1" id="answer1" placeholder="Please enter your answer to QUESTION 2 *"></textarea></div>
+  <button type="submit">Enter</button>
+</form>
+</main>
+<script>
+document.getElementById('f').addEventListener('submit', e => {
+  e.preventDefault();
+  const a1 = e.target.answer.value.trim(), a2 = e.target.answer1.value.trim().toLowerCase();
+  if (a1 !== '86' || !a2.includes('testvillehotel')) { e.target.insertAdjacentHTML('beforeend', '<p>Wrong answer</p>'); return; }
+  document.body.innerHTML = '<p>Thank you for entering!</p>';
+});
+</script>
+</body></html>

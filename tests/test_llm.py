@@ -2,6 +2,7 @@
 import base64
 import http.server
 import json
+import re
 import threading
 from datetime import date
 
@@ -47,12 +48,25 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
             FakeOllama.chats.append(body)
             if FakeOllama.chat_error:
                 return self._json(FakeOllama.chat_error[1], FakeOllama.chat_error[0])
+            system = body["messages"][0]["content"]
             content = body["messages"][1]["content"]
             user = json.loads(content) if content.startswith("{") else {}
             q, opts = (user.get("question") or "").lower(), user.get("options") or []
-            if "proposed_answer" in user:  # the double-check pass
-                bad = "dial" in q and user["proposed_answer"].lower() == "gold"
+            page = user.get("page_text") or ""
+            if system.startswith("A UK competition asks entrants to guess"):
+                ans = {"guess": "Gingerbread"}
+            elif "proposed_answer" in user:  # the double-check pass
+                bad = ("dial" in q and user["proposed_answer"].lower() == "gold") or "top five" in q or \
+                    user["proposed_answer"] == "six"
                 ans = {"verdict": "incorrect" if bad else "correct", "reason": "checked"}
+            elif "bedrooms" in q:  # the answer is on the hint page; the competition page only has a six-bedroom suite
+                m = re.search(r"Number of Bedrooms\s+(\d+)", page)
+                ans = ({"answer": m.group(1), "confidence": 95, "source": "page", "reason": "the hint page says"} if m
+                       else {"answer": "six", "confidence": 80, "source": "page", "reason": "a six-bedroom residence"})
+            elif "instagram" in q:
+                m = re.search(r"instagram\.com/(\w+)", page)
+                ans = ({"answer": "@" + m.group(1), "confidence": 95, "source": "page", "reason": "the hint link"} if m
+                       else {"answer": None, "confidence": 0, "source": "none", "reason": "no idea"})
             elif "founded" in q:  # not on the page: needs a web look-up
                 web = " ".join(r.get("snippet") or "" for r in user.get("web_results") or [])
                 ans = ({"answer": "1989", "confidence": 92, "source": "web", "reason": "two results say 1989"}
@@ -478,6 +492,55 @@ def test_facts_about_your_life_are_never_asked_of_the_ai(fake_ollama, fixture_se
     assert res.result == "needs_input" and "a question about you" in res.message, (res.result, res.message)
     assert asked == [], asked  # never put to the AI to answer
     assert res.details["ai"][0]["reason"] == "a question about you - not asked"
+
+
+def test_numbered_questions_use_the_page_and_its_hint_links(fake_ollama, fixture_server, profile):
+    # Johansens: the boxes only say "your answer to QUESTION 1". The questions are on the page, each with a hint link:
+    # the hotel's page (its number of bedrooms) and its Instagram account (the address is the answer).
+    with Browser() as b:
+        res = b.enter(f"{fixture_server}/ai_hint_quiz.html", Ctx(profile=profile), AI, "hint1", {})
+    assert res.result == "entered", (res.message, res.details.get("ai"))
+    assert [r["question"] for r in res.details["ai"]] == ["How many bedrooms are there at the Testville Hotel?",
+                                                          "What is our Instagram (@) account name?"]
+    assert [r["answer"] for r in res.details["ai"]] == ["86", "@testvillehotel"]
+    links = res.details["hints"]["links"]
+    assert [h["url"].rsplit("/", 1)[-1] for h in links] == ["hint_hotel.html", "testvillehotel"]
+    assert "Number of Bedrooms\n86" in links[0]["excerpt"] and "excerpt" not in links[1]  # social pages aren't opened
+
+
+def test_picking_your_top_prizes_skips_the_second_check(fake_ollama, fixture_server, profile):
+    # Falcon Enamelware: "Check your top five prizes" has no right answer for the second check to find.
+    with Browser() as b:
+        res = b.enter(f"{fixture_server}/ai_top_five.html", Ctx(profile=profile), AI, "top5", {})
+    assert res.result == "entered", (res.message, res.details.get("ai"))
+    rec = res.details["ai"][0]
+    assert rec["used"] and rec["answer"] == "Cheeseboard hamper" and "check" not in rec
+
+
+def test_guessing_competitions_get_the_ais_best_guess(fake_ollama, fixture_server, profile):
+    # Dutch Barn: "Make your guess" at the flavour. The AI won't guess a fact, but here a guess is the entry.
+    with Browser() as b:
+        res = b.enter(f"{fixture_server}/ai_guess.html", Ctx(profile=profile), AI, "guess1", {})
+    assert res.result == "entered", (res.message, res.details.get("ai"))
+    assert any(f["source"] == "ai" and f["note"].startswith("AI guess") for f in res.details["fields"])
+    rec = res.details["ai"][-1]
+    assert rec["source"] == "guess" and rec["answer"] == "Gingerbread" and rec["used"], rec
+
+
+def test_a_fact_question_beside_a_guess_box_is_not_guessed(fake_ollama, fixture_server, profile):
+    # The words around a box can be the whole form, guess box and all: only the box's own question counts.
+    html = (open("tests/fixtures/ai_guess.html", encoding="utf-8").read()
+            .replace('<label>Make your guess', '<p>Which county is the distillery in?</p>\n  <label>Answer <input '
+                                               'name="county" required></label>\n  <label>Make your guess'))
+    open("tests/fixtures/ai_guess_fact.html", "w", encoding="utf-8").write(html)
+    try:
+        with Browser() as b:
+            res = b.enter(f"{fixture_server}/ai_guess_fact.html", Ctx(profile=profile), AI, "guess2", {})
+    finally:
+        import os
+        os.remove("tests/fixtures/ai_guess_fact.html")
+    assert res.result == "needs_input" and "Answer" in res.message, res.message
+    assert [r["question"] for r in res.details["ai"] if r["source"] == "guess"] == ["Make your guess"]
 
 
 def test_which_questions_are_about_your_life():

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Secret Santa</title></head>
+<body>
+<!-- Dutch Barn: a guessing competition. Nobody knows the flavour until the draw, so the AI's best guess is the entry. -->
+<main>
+<h1>Make your guess for a chance to win £10,000</h1>
+<p>You've tasted our Secret Santa Mystery Vodka, now guess the flavour for your chance to win.</p>
+<form id="f">
+  <label>First name <input name="fn" required></label>
+  <label>Email address <input type="email" name="em" required></label>
+  <label>Make your guess <input name="guess" required></label>
+  <button type="submit">Submit</button>
+</form>
+</main>
+<script>
+document.getElementById('f').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!e.target.guess.value.trim()) { e.target.insertAdjacentHTML('beforeend', '<p>This field is required</p>'); return; }
+  document.body.innerHTML = '<p>Thank you for entering!</p>';
+});
+</script>
+</body></html>

@@ -394,6 +394,27 @@ def verify_answer(question: str, answer: str, options: list[str] | None, page_te
     return {"verdict": res["verdict"], "reason": str(res.get("reason") or "")[:200]}
 
 
+GUESS_SYSTEM = (
+    "A UK competition asks entrants to guess something nobody knows until the draw (a mystery flavour, how many "
+    "sweets are in the jar, a match score). Give one sensible, plausible guess of the kind asked for, using the "
+    "competition page text and your general knowledge. Keep it short (a word, number or short phrase), with no "
+    "explanation, and never state facts about the entrant. "
+    'Reply as JSON: {"guess": "..."}'
+)
+
+
+def make_guess(question: str, page_text: str, context: dict, settings: dict | None = None) -> str | None:
+    """A guessing competition's answer: the AI's best guess (answer_question won't guess)."""
+    user = json.dumps({"question": question[:300], "competition": {"title": context.get("title")},
+                       "page_text": (page_text or "")[:5000]}, ensure_ascii=False)
+    res = chat_json(GUESS_SYSTEM, user, settings, schema={"type": "object", "properties": {"guess": {"type": "string"}},
+                                                          "required": ["guess"]})
+    guess = re.sub(r"\s+", " ", str((res or {}).get("guess") or "")).strip().strip("\"'\u201c\u201d")
+    if not guess or len(guess) > 80 or guess.lower() in {"null", "none", "unknown", "n/a", "-"}:
+        return None
+    return guess
+
+
 TIEBREAK_SYSTEM = (
     "Write a short, warm, original answer for a UK competition tie-breaker or 'tell us why' box. Plain text, no "
     "emojis, no hashtags, no personal details or names, positive and family friendly. Respect the word limit. "

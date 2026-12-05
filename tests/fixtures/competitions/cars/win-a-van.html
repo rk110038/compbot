@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Win a van</title></head>
+<body>
+<main>
+<h1>Win a van</h1>
+<form id="f">
+  <label>First name <input name="fn" required></label>
+  <label>Email <input type="email" name="em" required></label>
+  <button type="submit">Submit</button>
+</form>
+</main>
+<script>
+document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); document.body.innerHTML = '<p>Thank you for entering!</p>'; });
+</script>
+</body></html>

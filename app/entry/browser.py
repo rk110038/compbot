@@ -14,12 +14,12 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from .. import llm, websearch
-from ..analyse import ACCOUNT_URL_RE
+from ..analyse import ACCOUNT_URL_RE, SOCIAL_DOMAINS, registrable_domain
 from ..config import get_config
 from ..netguard import guarded_client, is_public_url
 from .forms import (
@@ -646,6 +646,41 @@ JS_REVEAL = "([dryRun, linksOnly]) => {\n" + JS_HELPERS + r"""
   };
   const h1 = document.querySelector('h1');
   const top0 = h1 ? h1.getBoundingClientRect().top + scrollY : 0;
+  // A list of the site's other competitions isn't this one's entry (Global's WIN: "Other ways to WIN!" with an ENTER
+  // link under each): pressing one opens a different competition. Only where the two paths part ways is compared, so
+  // a shared locale or category (/en-gb/, /cars/) doesn't make them one competition. A link whose own part shares this
+  // competition's id or name (/competition/123/win-a-car -> /competition/123/enter, /win-a-car -> /win-a-car-entry) or
+  // names nothing in particular (/competitions/entry-form) is this competition's.
+  const SECTION = /^(competitions?|comps?|giveaways?|prize-?draws?|contests?|sweepstakes)$/i;
+  const GENERIC_WORD = /^(a|the|to|how|here|now|online|page|enter|entry|entries|form|apply|join|register|sign|up|signup|submit|participate|play|start|win|details|index|competitions?|comps?|giveaways?|prize|draws?|contests?)$/i;
+  const compPath = p => /\/(competitions?|comps?|giveaways?|prize-?draws?|contests?|sweepstakes)\/[^/]+/i.test(p);
+  const trimPath = p => p.replace(/\/+$/, '');
+  const segs = p => p.split('/').filter(Boolean).map(s => { try { return decodeURIComponent(s).toLowerCase(); } catch (e) { return s.toLowerCase(); } }).map(s => s.replace(/\.[a-z0-9]{2,5}$/, '')).filter(s => s && !SECTION.test(s));
+  const generic = s => s.split(/[-_]+/).filter(Boolean).every(w => GENERIC_WORD.test(w));
+  const isId = s => /^\d{3,}$/.test(s);
+  // One name extends the other only by generic words: win-a-car -> win-a-car-entry (not win-a-car-and-caravan).
+  const extendsName = (x, y) => y.length >= 5 && x.startsWith(y) && generic(x.slice(y.length));
+  const related = (x, y) => x === y || extendsName(x, y) || extendsName(y, x);
+  const here = trimPath(location.pathname);
+  const hereSegs = segs(here);
+  const toOtherComp = b => {
+    if (b.tagName !== 'A' || !compPath(here)) return false;
+    let u;
+    try { u = new URL(b.href, location.href); } catch (e) { return false; }
+    const p = trimPath(u.pathname);
+    if (u.host !== location.host || !compPath(p) || p === here || p.startsWith(here + '/')) return false;
+    const own = segs(p);
+    let k = 0;
+    while (k < own.length && k < hereSegs.length && own[k] === hereSegs[k]) k++;
+    const mine = hereSegs.slice(k), theirs = own.slice(k);
+    if (!theirs.length) return false;
+    const myIds = mine.filter(isId), theirIds = theirs.filter(isId);
+    if (myIds.length && theirIds.length) return !theirIds.some(i => myIds.includes(i));  // two different ids
+    if (theirs.some(s => mine.some(m => related(s, m)))) return false;
+    // A page known only by its name, linking to a numbered entry step (/competitions/enter/48213), is still this one.
+    if (!myIds.length && theirs.some(generic) && theirs.every(s => generic(s) || isId(s))) return false;
+    return theirs.some(s => !generic(s) && (/\d{3,}/.test(s) || s.includes('-')));
+  };
   let best = null, bestScore = -1e9, bestGate = null, bestLabel = '';
   // A <button> is a submit button unless it says otherwise; links and type=button ones can't send a form.
   const couldSubmit = b => b.tagName === 'BUTTON' ? (b.getAttribute('type') || 'submit').toLowerCase() === 'submit'
@@ -656,7 +691,7 @@ JS_REVEAL = "([dryRun, linksOnly]) => {\n" + JS_HELPERS + r"""
   const starter = /^(click here|participate|participate now|take part|start|start now|play|play now|play the game|enter|enter now|begin|let'?s go|go|continue|next|i'?m in)!?$/i;
   const opensForm = (b, t) => { const f = b.form || b.closest('form'); return !!(f && starter.test(t) && !Array.from(f.querySelectorAll(fillable)).some(e => vis(e) || (e.labels && Array.from(e.labels).some(vis)))); };
   for (const b of __cbAll(document, 'button, a, [role=button], input[type=button], input[type=submit]')) {
-    if (!vis(b) || b.hasAttribute('data-cb-tried')) continue;
+    if (!vis(b) || b.hasAttribute('data-cb-tried') || toOtherComp(b)) continue;
     let t = (txt(b) || b.value || '').trim();
     // A button carrying its own small print ("ENTER FOR FREE / By clicking enter for free, you agree to the Terms and
     // Conditions", Make Me A Winner) says what its first line says.
@@ -1036,8 +1071,18 @@ LOGIN_WALL_RE = re.compile(
     r"\b(?:is|are) (?:only )?for (?:[\w&'\u2019-]+ ){0,4}members only\b|\bmembers[- ]only (?:competition|content|"
     r"area|giveaway|prize draw)s?\b|\bonly (?:open|available) to (?:registered |signed[- ]in )?members\b|"
     # LoveReading: "Our free to enter prize draws are open to registered users. Registration is free and easy."
-    r"\b(?:open|available) (?:only )?to registered (?:users|members|customers)\b|\bregistered (?:users|members) only\b",
+    r"\b(?:open|available) (?:only )?to registered (?:users|members|customers)\b|\bregistered (?:users|members) only\b|"
+    # Global's WIN: "How to enter / Step 1 / Sign in with your global iD or UK mobile number." (Not "Step 1 - Log in to
+    # Instagram": that's a social media entry.)
+    r"\bstep\s*1\b\W{0,5}(?:log ?in|sign ?in)\b(?![^.\n]{0,40}\b(?:instagram|facebook|tiktok|twitter|threads|x)\b)",
     re.I)
+# Sites that sell entries (Make Me A Winner, Global's WIN): even the free entry goes through the site's basket and
+# checkout, which need you signed in. Only said when there's no form on the page, and only when the free entry itself
+# sits beside the basket button (a shop's "Add to basket" under its products isn't one).
+BASKET_ENTRY_RE = re.compile(
+    r"\b(?:free entr(?:y|ies)|no purchase necessary)\b[\s\S]{0,120}?\badd to (?:basket|cart|bag)\b|"
+    r"\badd to (?:basket|cart|bag)\b[\s\S]{0,120}?\b(?:free entr(?:y|ies)|no purchase necessary)\b|"
+    r"\bselect (?:your|the number of) entries\b", re.I)
 # A page with no form that says where you do enter instead: a social media post, an app, or a poster's QR code
 # (Toddle About: "Comment on Facebook Post to Enter"; Hits Radio: "Download the app now!"; Cadbury: "scan the QR code").
 SOCIAL_ENTRY_RE = re.compile(
@@ -1541,13 +1586,59 @@ def _same_form(a: frozenset, b: frozenset) -> bool:
 
 JS_MAIN_TEXT = r"""() => { const m = document.querySelector('main, article, [role=main]') || document.body;
   return m ? m.innerText.replace(/\n{3,}/g, '\n\n').slice(0, 12000) : ''; }"""
+# Quiz questions that link to where their answer is (Johansens: "QUESTION 1: How many bedrooms are there at Taj 51
+# Buckingham Gate...? Click here for a hint >>>", to the hotel's page): the links, and the question each sits beside.
+JS_HINT_LINKS = r"""() => {
+  const out = [], seen = new Set(), here = location.href.split('#')[0];
+  for (const a of document.querySelectorAll('a[href]')) {
+    const t = (a.innerText || a.textContent || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 80 || !/\b(hints?|clues?)\b/i.test(t)) continue;
+    if (a.closest('header, nav, footer, aside, [role=navigation], [role=banner], [role=contentinfo]')) continue;
+    let href = '';
+    try { href = new URL(a.getAttribute('href'), location.href).href.split('#')[0]; } catch (e) { continue; }
+    if (!/^https?:/i.test(href) || href === here || seen.has(href)) continue;
+    const box = a.closest('p, li, td, h2, h3, h4, h5, div') || a.parentElement;
+    let about = box ? (box.innerText || '').replace(/\s+/g, ' ').trim() : '';
+    // A link on a line of its own: its question is the line before.
+    if (box && about.length < t.length + 5) {
+      const prev = box.previousElementSibling;
+      const pt = prev ? (prev.innerText || '').replace(/\s+/g, ' ').trim() : '';
+      if (pt && pt.length <= 400) about = pt + ' ' + t;
+    }
+    // Only a link beside a question ("Hints & Tips" in a menu isn't one).
+    if (about.length > 400 || about === t || !/\?|\bquestion\b|\bq\s*\d/i.test(about)) continue;
+    seen.add(href);
+    out.push({href, about});
+    if (out.length >= 4) break;
+  }
+  return out;
+}"""
+MAX_HINT_LINKS = 4
+MAX_HINT_PAGES = 3
+HINT_PAGE_TIMEOUT_MS = 15000
+HINT_EXCERPT_CHARS = 900
+# The whole hints block: the AI sees only the first 7000 characters, and the competition page's own text comes next.
+HINT_BLOCK_CHARS = 2500
+HINT_STOPWORDS = frozenset(
+    "about above after also answer answers been click competition could does from have here hint hints into many much "
+    "please question questions should than that their there these they this those what when where which while whose "
+    "will with would your".split())
 AI_QUESTION_NOTES = ("question with no known answer", "required choice with no known answer")
 # A question about you or your taste ("Which The Light venue is your local cinema?", "WHICH LATTE ARE YOU?") has no
 # right answer for the second check to find, and it kept turning reasonable answers down.
 PREFERENCE_Q_RE = re.compile(
     r"\byour (?:local|nearest|favou?rite|preferred|go-?to|ideal|dream|perfect)\b|\bwhich\b.{0,40}\bare you\b|"
     r"\bwhat(?:'s|\u2019s| is) your (?:favou?rite|preferred)\b|\bwould you (?:most )?(?:like|prefer|choose|pick)\b|"
-    r"\bdo you (?:prefer|like|love)\b", re.I)
+    r"\bdo you (?:prefer|like|love)\b|"
+    # Falcon Enamelware: "Check your top five prizes for a chance to win one item on your list."
+    r"\byour top (?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b", re.I)
+# A guessing competition: nobody knows the answer until the draw (Dutch Barn: "You've tasted our Secret Santa Mystery
+# Vodka, now guess the flavour", in a box labelled "Make your guess"), so a sensible guess is the entry.
+GUESS_Q_RE = re.compile(r"\byour (?:best )?guess\b|\bmake a guess\b|\bguess (?:the|which|how|who|where|our)\b", re.I)
+# "Please enter your answer to QUESTION 1": the box only says which question; the page says what it is.
+NUMBERED_ANSWER_RE = re.compile(
+    r"\banswer\b[^?\n]{0,25}?\b(?:question|q)\s*(?:no\.?\s*|number\s*|#\s*)?(\d{1,2})\b|"
+    r"^\W*(?:question|q|answer)\s*(?:no\.?\s*|number\s*|#\s*)?(\d{1,2})\W*$", re.I)
 # Facts about your life the AI can only make up: income, work, family, pets, home, car, insurance, which companies you
 # use, whether you follow or subscribe. SurveyMonkey's Revive Retreats survey asked "What is your total household
 # income?" and the AI answered "Under £20,000" (100% sure). These never go to the AI: a required one comes to you.
@@ -1597,6 +1688,146 @@ def _not_an_answer(answer: str, f: Field, question: str) -> str | None:
     return None
 
 
+def _numbered_question(label: str, page_text: str) -> str | None:
+    """The question a box labelled only by its number ("your answer to QUESTION 1") answers, read off the page."""
+    m = NUMBERED_ANSWER_RE.search(label or "")
+    if not m:
+        return None
+    n = m.group(1) or m.group(2)
+    q = re.search(rf"\b(?:question|q)\s*{n}\s*[:.)\-\u2013\u2014]\s*([^\n?]{{5,300}}\?)", page_text or "", re.I)
+    return q.group(1).strip() if q else None
+
+
+def _hint_excerpt(text: str, about: str, limit: int = HINT_EXCERPT_CHARS) -> str:
+    """The lines of a hint page about its question. A word on few lines (bedrooms) counts for more than one on many
+    (the hotel's name), and a short line keeps the lines either side of it (a fact sheet puts "Number of Bedrooms" and
+    "86" on lines of their own). With nothing in common, the page's opening."""
+    lines = [ln.strip()[:300] for ln in (text or "").splitlines() if ln.strip()]
+    low = [ln.lower() for ln in lines]
+    words = set()
+    for w in re.findall(r"[a-z0-9]{4,}", (about or "").lower()):
+        if w in HINT_STOPWORDS:
+            continue
+        w = w[:-1] if w.endswith("s") and not w.endswith("ss") else w
+        if len(w) >= 4:
+            words.add(w)
+    df = {w: sum(1 for ln in low if w in ln) for w in words}
+    score = [sum(1 / df[w] for w in words if df[w] and w in ln) for ln in low]
+    keep: set[int] = set()
+    size = 0
+    for i in sorted((i for i, s in enumerate(score) if s > 0), key=lambda i: -score[i]):
+        for j in ((i - 1, i, i + 1) if len(lines[i]) <= 80 else (i,)):
+            if 0 <= j < len(lines) and j not in keep and size + len(lines[j]) <= limit:
+                keep.add(j)
+                size += len(lines[j]) + 1
+        if size >= limit:
+            break
+    if not keep:
+        return "\n".join(lines)[:limit]
+    return "\n".join(lines[j] for j in sorted(keep))
+
+
+def _close_quietly(p) -> None:
+    try:
+        p.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+MAX_HINT_REDIRECTS = 8
+
+
+def _hint_route(route) -> None:
+    """The hint tab's guard for the pages it opens. Playwright routes only the first request of a redirect chain and
+    lets the browser follow the rest unchecked, so the tab's pages (and frames) are fetched one hop at a time here,
+    each address checked before it's asked for: a hint link can't take the tab to an address on your network."""
+    req = route.request
+    url = req.url
+    if not is_public_url(url, allow_inline=True):
+        route.abort("blockedbyclient")
+        return
+    if not req.is_navigation_request():
+        route.continue_()
+        return
+    try:
+        resp = route.fetch(max_redirects=0)
+        for _ in range(MAX_HINT_REDIRECTS):
+            loc = resp.headers.get("location")
+            if not (300 <= resp.status < 400 and loc):
+                route.fulfill(response=resp)
+                return
+            url = urljoin(url, loc)
+            if not is_public_url(url):
+                log.info("hint page redirect to a non-public address refused: %s", url[:200])
+                break
+            resp = req.frame.page.context.request.get(url, headers=req.headers, max_redirects=0)
+        route.abort("blockedbyclient")
+    except Exception as exc:  # noqa: BLE001
+        log.debug("hint page fetch failed for %s: %s", url, exc)
+        try:
+            route.abort("failed")
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _read_hint_page(context, url: str) -> str:
+    """A hint page's text, read in a tab of its own (the entry page and its half-filled form are left alone). Any
+    pop-up it opens is closed with it, so the new-tab check after a click still counts only the entry's own tabs."""
+    before = list(context.pages)
+    try:
+        hp = context.new_page()
+        hp.on("popup", _close_quietly)
+        hp.route("**/*", _hint_route)
+        hp.goto(url, wait_until="domcontentloaded", timeout=HINT_PAGE_TIMEOUT_MS)
+        _wait_settle(hp, 4000)
+        if not is_public_url(hp.url):
+            return ""
+        # The whole page: a hotel's facts ("Number of Bedrooms 86") can sit outside its <main>.
+        return _safe_eval(hp.main_frame, JS_PAGE_TEXT, default="") or ""
+    except Exception as exc:  # noqa: BLE001
+        log.debug("couldn't read hint page %s: %s", url, exc)
+        return ""
+    finally:
+        for p in list(context.pages):
+            if all(p is not q for q in before):
+                _close_quietly(p)
+
+
+def _hint_context(page, frame, details: dict | None) -> str:
+    """The hint links beside the page's questions, and what the hint pages say, for the AI. Read once per page.
+
+    Social media hint links aren't opened (they want a sign-in): their address often is the hint (an Instagram
+    account's name). Only public addresses are opened, as for every page compbot visits."""
+    cache = (details or {}).get("hints")
+    if not (isinstance(cache, dict) and cache.get("page") == page.url):
+        links: list[dict] = []
+        frames = [frame] + ([page.main_frame] if frame is not page.main_frame else [])
+        for fr in frames:
+            for h in _safe_eval(fr, JS_HINT_LINKS, default=None) or []:
+                url = str(h.get("href") or "")[:500]
+                if url and len(links) < MAX_HINT_LINKS and all(url != x["url"] for x in links):
+                    links.append({"url": url, "about": str(h.get("about") or "")[:300]})
+        opened = 0
+        for h in links:
+            if opened >= MAX_HINT_PAGES or registrable_domain(h["url"]) in SOCIAL_DOMAINS or not is_public_url(h["url"]):
+                continue
+            opened += 1
+            text = _read_hint_page(page.context, h["url"])
+            if text:
+                h["excerpt"] = _hint_excerpt(text, h["about"])
+        cache = {"page": page.url, "links": links}
+        if details is not None:
+            details["hints"] = cache
+    parts = []
+    for h in cache["links"]:
+        parts.append(f"Hint link beside \u201c{h['about'][:300]}\u201d: {h['url']}")
+        if h.get("excerpt"):
+            parts.append("That hint page says:\n" + h["excerpt"])
+    if not parts:
+        return ""
+    return ("HINTS LINKED FROM THE COMPETITION PAGE\n" + "\n".join(parts))[:HINT_BLOCK_CHARS]
+
+
 def _page_context(page, frame) -> str:
     text = _safe_eval(page.main_frame, JS_MAIN_TEXT, default="") or ""
     if frame is not page.main_frame:  # form inside an embed: its own text matters too
@@ -1618,16 +1849,20 @@ def _ai_record(record: dict, res: dict) -> dict:
 def _ai_fill(page, frame, plan, settings: dict, comp_context: dict, details: dict):
     """Ask the AI about competition questions the listing didn't answer (and, if allowed, tie-breakers)."""
     min_conf = int(settings.get("ai_min_confidence", 75) or 0)
-    page_text = None
+    page_text = own_text = None
     out = []
     for f, a in plan:
         is_q = (a.kind == "unknown" and a.note in AI_QUESTION_NOTES) or (
             a.kind == "skip" and a.note == "question with no known answer")
         if is_q and settings.get("ai_answers", True):
             if page_text is None:
-                page_text = _page_context(page, frame)
+                own_text = _page_context(page, frame)
+                hints = _hint_context(page, frame, details)
+                # Hints first, kept short: the AI is shown only the start of the text, and the page itself comes next.
+                page_text = hints + "\n\n" + own_text if hints else own_text
             options = [o.get("text", "") for o in f.options if not is_placeholder_option(o)] if f.options else None
             question = f.human_label if len(f.human_label) > 6 else (f.context[:300] or f.human_label)
+            question = _numbered_question(question, own_text) or question
             if PERSONAL_FACT_Q_RE.search(question):
                 # A fact about your life (income, job, family, pets, home...): the AI could only make it up.
                 details.setdefault("ai", []).append({"question": question[:200], "options": (options or [])[:12],
@@ -1694,7 +1929,32 @@ def _ai_fill(page, frame, plan, settings: dict, comp_context: dict, details: dic
                 details.setdefault("ai", []).append({"question": f.human_label[:200], "answer": text, "used": True,
                                                      "source": "written", "confidence": None})
         out.append((f, a))
+    if page_text is not None and settings.get("ai_answers", True):
+        out = [(f, _ai_guess(f, a, page_text, own_text, comp_context, settings, details)) for f, a in out]
     return out
+
+
+def _ai_guess(f: Field, a: Action, page_text: str, own_text: str, comp_context: dict, settings: dict,
+              details: dict) -> Action:
+    """A guessing competition's box the AI couldn't answer (it won't guess a fact): its best guess is the entry.
+    Only when the box itself asks for a guess: the words around it can belong to another box's question."""
+    if a.kind != "unknown" or f.options or not (a.note in AI_QUESTION_NOTES or a.note.startswith("AI ")):
+        return a
+    label = f.human_label if len(f.human_label) > 6 else (f.context[:300] or f.human_label)
+    numbered = _numbered_question(label, own_text)
+    question = numbered or label
+    # The box's own words only: a short label's fallback (the text around it) can be another box's question.
+    if not (GUESS_Q_RE.search(f.human_label) or (numbered and GUESS_Q_RE.search(numbered))) or \
+            PERSONAL_FACT_Q_RE.search(question):
+        return a
+    guess = llm.make_guess(question, page_text, comp_context, settings)
+    record = {"question": question[:200], "answer": guess, "used": False, "source": "guess", "confidence": None}
+    if not guess or _echoes_label(guess, f) or _not_an_answer(guess, f, question):
+        details.setdefault("ai", []).append(dict(record, reason="no usable guess"))
+        return a
+    details.setdefault("ai", []).append(dict(record, used=True, reason="a guessing competition: the AI's best guess"))
+    return Action("fill", guess[: f.maxlength] if f.maxlength else guess, source="ai",
+                  note=f"AI guess: \u201c{guess[:60]}\u201d (a guessing competition)")
 
 
 REQUIRED_ERR_RE = re.compile(
@@ -2780,6 +3040,7 @@ class Browser:
                 text = _page_text(page)
                 widget = _widget_host(page)
                 login = LOGIN_WALL_RE.search(text)
+                basket = BASKET_ENTRY_RE.search(text)
                 closed = _closed_said(text)
                 if closed:
                     res.result, res.message = "closed", closed
@@ -2812,6 +3073,11 @@ class Browser:
                     res.result = "social"
                     res.message = (f"The page says you enter elsewhere (\u201c{_sentence_at(text, m.start(), m.end())}\u201d)"
                                    " - enter it yourself")
+                elif basket:
+                    said = _sentence_at(text, basket.start(), basket.end())
+                    res.result = "login"
+                    res.message = (f"Entries go through the site's basket and checkout (\u201c{said}\u201d), which need "
+                                   "you signed in - enter it yourself")
                 else:
                     res.result, res.message = "failed", "No entry form found on the page"
                 res.final_url = page.url

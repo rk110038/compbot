@@ -656,6 +656,117 @@ def test_page_for_registered_users_only_is_a_sign_in_wall(browser, fixture_serve
                         "ro1", {})
     assert res.result == "login" and "open to registered users" in res.message, res.message
 
+def test_free_entry_through_a_basket_needs_you(browser, fixture_server, profile):
+    # Make Me A Winner: the free entry goes into a basket, and the checkout needs you signed in.
+    res = browser.enter(f"{fixture_server}/basket_entry.html", Ctx(profile=profile), _settings(entry_mode="auto"),
+                        "bk1", {})
+    assert res.result == "login" and "basket and checkout" in res.message, (res.result, res.message)
+
+def test_enter_links_to_the_sites_other_competitions_are_not_followed(browser, fixture_server, profile):
+    # Global's WIN: compbot pressed the ENTER under "Other ways to WIN!" and landed on a different competition.
+    res = browser.enter(f"{fixture_server}/competition/december-draws.html", Ctx(profile=profile),
+                        _settings(entry_mode="auto"), "oc1", {})
+    assert res.result == "login" and "Only signed-in members" in res.message, (res.result, res.message,
+                                                                                res.details["steps"])
+    assert res.final_url.endswith("/competition/december-draws.html"), res.final_url
+    assert not any("ENTER" in str(s) for s in res.details["steps"]), res.details["steps"]
+
+def test_the_competitions_own_entry_link_beside_its_page_is_followed(browser, fixture_server, profile):
+    # /competition/777/win-a-car -> /competition/777/enter shares the competition's id, so it's this one's entry;
+    # /competitions/win-a-boat -> /competitions/win-a-boat-entry carries its name.
+    for page, entry in (("competition/777/win-a-car.html", "/competition/777/enter.html"),
+                        ("competitions/win-a-boat.html", "/competitions/win-a-boat-entry.html")):
+        res = browser.enter(f"{fixture_server}/{page}", Ctx(profile=profile), _settings(entry_mode="auto"), "oc2", {})
+        assert res.result == "entered", (page, res.result, res.message, res.details["steps"])
+        assert res.final_url.endswith(entry), res.final_url
+
+def test_a_competition_in_the_same_category_is_another_competition(browser, fixture_server, profile):
+    # /competitions/cars/win-a-car and /competitions/cars/win-a-van share only their category.
+    res = browser.enter(f"{fixture_server}/competitions/cars/win-a-car.html", Ctx(profile=profile),
+                        _settings(entry_mode="auto"), "oc3", {})
+    assert res.result == "failed" and res.final_url.endswith("/competitions/cars/win-a-car.html"), (
+        res.result, res.final_url, res.details["steps"])
+    assert not any("clicked" in str(s) for s in res.details["steps"]), res.details["steps"]
+
+@pytest.mark.parametrize("here, href, label, pressed", [
+    ("/competition/15182/december-draws", "/competition/15220/win-100k", "ENTER", False),
+    ("/en-gb/competition/15182/december-draws", "/en-gb/competition/15220/win-100k", "ENTER", False),
+    ("/competition/15182/win-1000", "/competition/15220/win-10000-cash", "ENTER", False),
+    ("/competitions/cars/win-a-car", "/competitions/cars/win-a-van", "Enter now", False),
+    ("/competitions/win-a-car", "/competitions/win-a-car-and-caravan", "Enter now", False),
+    ("/competition/123/win-a-car", "/competition/123/enter", "Enter now", True),
+    ("/competitions/win-a-car", "/competitions/win-a-car-entry", "Enter now", True),
+    ("/competitions/win-a-car", "/competitions/entry-form?c=win-a-car", "Enter now", True),
+    ("/competitions/win-a-car", "/competitions/enter/48213", "Enter now", True),
+    ("/pages/festive-giveaway", "/competition/99999/another-prize", "ENTER", True),
+])
+def test_which_enter_links_belong_to_another_competition(browser, here, href, label, pressed):
+    from app.entry.browser import JS_REVEAL, _safe_eval
+
+    html = f'<html><body><main><h1>Win</h1><a class="btn" href="{href}">{label}</a></main></body></html>'
+    ctx = browser.browser.new_context()
+    try:
+        ctx.route("https://comp.example/**", lambda r: r.fulfill(status=200, content_type="text/html", body=html))
+        page = ctx.new_page()
+        page.goto("https://comp.example" + here)
+        hit = _safe_eval(page.main_frame, JS_REVEAL, [False, False])
+        assert bool(hit) == pressed, (here, href, hit)
+    finally:
+        ctx.close()
+
+def test_basket_and_step_one_patterns_leave_other_pages_alone():
+    from app.entry.browser import BASKET_ENTRY_RE, LOGIN_WALL_RE
+
+    assert BASKET_ENTRY_RE.search("1 FREE ENTRY\nNO PURCHASE NECESSARY\nADD TO BASKET")
+    assert BASKET_ENTRY_RE.search("Select Your Entries\n200 Entries £40.00")
+    assert not BASKET_ENTRY_RE.search("Entries close at midnight.\nYou may also like\nGift card £25\nAdd to cart")
+    assert not BASKET_ENTRY_RE.search("Enter our competition below!\nEnamel mug £12\nAdd to basket")
+    assert LOGIN_WALL_RE.search("How to enter\nStep 1\nSign in with your global iD or UK mobile number.")
+    assert not LOGIN_WALL_RE.search("Step 1 - Log in to Instagram. Step 2 - comment on our post")
+    assert not LOGIN_WALL_RE.search("Step 1: Register your details below")
+
+def test_a_hint_page_never_requests_a_private_address(browser, monkeypatch):
+    # Playwright routes only the first request of a redirect chain and the browser follows the rest unchecked, so a
+    # hint link redirecting to your router would reach it. The hint tab follows redirects itself, checking each hop.
+    import http.server
+    import threading
+
+    import app.entry.browser as br
+
+    hits = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path in ("/to-secret", "/to-page"):
+                self.send_response(302)
+                self.send_header("Location", "/secret" if self.path == "/to-secret" else "/page")
+                self.end_headers()
+                return
+            body = f"<html><body><p>Number of Bedrooms</p><p>86</p><p>{self.path}</p></body></html>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    monkeypatch.setattr(br, "is_public_url", lambda u, allow_inline=False: "/secret" not in u)
+    ctx = browser.browser.new_context()
+    try:
+        assert "Number of Bedrooms" in br._read_hint_page(ctx, f"{base}/to-page")  # a public redirect is followed
+        assert br._read_hint_page(ctx, f"{base}/to-secret") == ""
+        assert "/secret" not in hits, hits  # never even asked for
+        assert ctx.pages == []  # the hint tab (and anything it opened) is closed
+    finally:
+        ctx.close()
+        srv.shutdown()
+
 def test_contact_form_7_labels_and_acceptance_box(browser, fixture_server, profile):
     # Love It!: no <label>s (the words sit in the <p> beside each box's wrapper), and the button waits for the
     # acceptance box. compbot left every box unlabelled, skipped the acceptance box and found the button disabled.
